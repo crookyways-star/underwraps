@@ -35,6 +35,13 @@ export function parseList(text) {
       .trim()
       .replace(/^\[[ xX]\]\s*/, '');
     if (
+      !previous &&
+      /^(?:draft|(?:.{1,40}\s+)?(?:x-?mas|christmas|birthday)\s+(?:wish\s*)?list)\s*:?$/i.test(
+        line,
+      )
+    )
+      continue;
+    if (
       /^(?:(?:my|christmas|birthday)\s+)*(?:wish\s*list|gift ideas|gifts)\s*:?$/i.test(
         line,
       )
@@ -57,13 +64,13 @@ export function parseList(text) {
       .replace(/\s+[-–—|:]\s*$/, '')
       .trim();
     const note =
-      /^(?:notes?|size|colou?r|model|quantity|qty|style|details|prefer(?:red)?|brand|price)\s*[:=-]/i.test(
+      /^(?:notes?|(?:shoe |clothing |shirt |pant )?size|colou?r|model|quantity|qty|style|details|prefer(?:red)?|brand|price)\s*[:=-]/i.test(
         line,
       );
     const continuation =
       !isBullet &&
       (note ||
-        (!line && urls.length && !previous.product_url) ||
+        (!line && urls.length && !previous?.product_url) ||
         (marked && inBullet) ||
         depth > indent);
     if (previous && (continuation || (isBullet && depth > indent && note))) {
@@ -80,10 +87,26 @@ export function parseList(text) {
     }
     inBullet = isBullet;
     indent = depth;
-    const [name, ...details] = line.split(
+    let [name, ...details] = line.split(
       /\s+[–—|-]\s+|\s*\|\s*|\s*\t+\s*|\s+notes?:\s*/i,
     );
     const product_url = urls.shift() || '';
+    if (name.length > 120) {
+      const split = name.lastIndexOf(' ', 120);
+      const cut = split > 0 ? split : 120;
+      details.unshift(name.slice(cut).trim());
+      name = name.slice(0, cut);
+    }
+    if (
+      product_url &&
+      gifts.some(
+        (g) =>
+          g.product_url === product_url &&
+          g.item_name === name &&
+          g.notes === [...details, ...urls].join('\n'),
+      )
+    )
+      continue;
     if (!name && !product_url) continue;
     gifts.push({
       item_name: name || new URL(product_url).hostname.replace(/^www\./, ''),
@@ -162,6 +185,98 @@ async function wordText(data) {
   return lines.join('\n');
 }
 
+// PDF text can be stored in drawing order (e.g. all bullets before all titles).
+// Reconstruct visual baselines first, then match annotations to actual ink.
+export function pdfLines(tokens, annotations) {
+  const rows = [];
+  const sorted = tokens
+    .filter((t) => t.str?.trim())
+    .sort((a, b) => b.transform[5] - a.transform[5]);
+  for (const token of sorted) {
+    const y = token.transform[5];
+    let row = rows.at(-1);
+    if (!row || row.y - y > Math.max(2, token.height * 0.35)) {
+      row = { y, parts: [], links: new Set(), height: token.height };
+      rows.push(row);
+    }
+    row.parts.push(token);
+  }
+  for (const row of rows) {
+    row.parts.sort((a, b) => a.transform[4] - b.transform[4]);
+    let end = null;
+    row.text = '';
+    for (const part of row.parts) {
+      const x = part.transform[4];
+      if (end !== null && x - end > 1) row.text += ' ';
+      row.text += part.str;
+      end = x + part.width;
+    }
+    row.text = row.text.trim();
+    row.marked = /^(?:[-*•◦▪‣☐✓●–]|\d{1,3}[.)])\s+/.test(row.text);
+  }
+  for (const a of annotations) {
+    const url = productLink(a.url);
+    if (!url || !a.rect) continue;
+    const [left, bottom, right, top] = a.rect;
+    let best,
+      distance = Infinity;
+    for (const row of rows) {
+      // Blank trailing space can carry a link from another paragraph.
+      if (
+        row.y < bottom - 1 ||
+        row.y > top + 1 ||
+        top - bottom > row.height * 2.5
+      )
+        continue;
+      const overlaps = row.parts.some((part) => {
+        const x = part.transform[4];
+        return Math.min(right, x + part.width) - Math.max(left, x) > 1;
+      });
+      const delta = Math.abs(row.y + row.height * 0.35 - (top + bottom) / 2);
+      if (overlaps && delta < distance) {
+        best = row;
+        distance = delta;
+      }
+    }
+    if (best) best.links.add(url);
+  }
+  const groups = [];
+  for (const row of rows) {
+    if (/^[-*•◦▪‣☐✓●–]$/.test(row.text)) continue;
+    const prev = groups.at(-1);
+    const sameLink =
+      prev && row.links.size === 1 && prev.links.has([...row.links][0]);
+    if (
+      sameLink &&
+      !row.marked &&
+      prev.y - row.y <= Math.max(prev.height, row.height) * 2
+    ) {
+      if (prev.text !== row.text) prev.text += ' ' + row.text;
+      prev.y = row.y;
+    } else groups.push(row);
+  }
+  return groups.map((row) => {
+    let text = row.text;
+    if (row.links.size) {
+      const marker = text.match(/^(?:[-*•◦▪‣☐✓●–]|\d{1,3}[.)])\s+/)?.[0] || '';
+      text = text.slice(marker.length).replace(/^\((.*)\)$/, '$1');
+      // Retailer page titles often include a store prefix and a category suffix.
+      if (/^Amazon\.[a-z.]+:\s*/i.test(text)) {
+        text = text
+          .replace(/^Amazon\.[a-z.]+:\s*/i, '')
+          .replace(/\s+:\s+[^:]{1,55}$/, '');
+      }
+      text = text.replace(/^(.+?)\s+\((.+?)\s*\)$/, (whole, label, target) =>
+        target.toLowerCase().startsWith(label.toLowerCase() + ' ')
+          ? target
+          : whole,
+      );
+      text = marker + text;
+    }
+    return [text, ...row.links].join(' ');
+  });
+}
+
 async function pdfText(data) {
   const pdf = await import('./vendor/pdf.js');
   pdf.GlobalWorkerOptions.workerSrc = new URL(
@@ -182,37 +297,7 @@ async function pdfText(data) {
     for (let n = 1; n <= doc.numPages; n++) {
       const page = await doc.getPage(n);
       const content = await page.getTextContent();
-      const rows = [];
-      for (const token of content.items) {
-        if (!token.str?.trim()) continue;
-        const [, , , , x, y] = token.transform;
-        let row = rows.at(-1);
-        if (!row || Math.abs(y - row.y) > Math.max(2, token.height * 0.4)) {
-          row = { y, text: '', end: x, links: new Set() };
-          rows.push(row);
-        }
-        if (x - row.end > 1) row.text += ' ';
-        row.text += token.str;
-        row.end = x + token.width;
-      }
-      for (const a of await page.getAnnotations()) {
-        const url = productLink(a.url);
-        if (!url || !a.rect) continue;
-        const y = (a.rect[1] + a.rect[3]) / 2;
-        const nearest = rows.reduce(
-          (best, row) =>
-            !best || Math.abs(row.y - y) < Math.abs(best.y - y) ? row : best,
-          null,
-        );
-        if (
-          nearest &&
-          Math.abs(nearest.y - y) <
-            Math.max(10, Math.abs(a.rect[3] - a.rect[1]))
-        )
-          nearest.links.add(url);
-        else rows.push({ text: '', y, links: new Set([url]) });
-      }
-      for (const row of rows) lines.push([row.text, ...row.links].join(' '));
+      lines.push(...pdfLines(content.items, await page.getAnnotations()));
       page.cleanup();
     }
   } finally {
