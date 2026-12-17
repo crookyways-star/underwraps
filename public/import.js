@@ -78,15 +78,17 @@ export function showImport({ main, request, go, toast, back }) {
         (item.product_url || '').trim().replace(/\/$/, '');
       const seen = new Set(items.map(key));
       let remaining = 50 - items.length;
-      for (const gift of gifts) {
+      for (const { possibleHeading, ...gift } of gifts) {
         const row = document.createElement('fieldset');
         row.innerHTML =
           '<label class="include"><input type="checkbox"> Include gift</label><label class="formfield">Item name<input name="item_name" required maxlength="120"></label><label class="formfield">Product link<input name="product_url" type="url" maxlength="2048" placeholder="Optional"></label><label class="formfield">Notes<textarea name="notes" rows="2" maxlength="2000"></textarea></label>';
         const box = row.querySelector('input');
-        box.checked = !seen.has(key(gift));
-        if (!box.checked)
+        box.checked = !possibleHeading && !seen.has(key(gift));
+        if (possibleHeading)
+          row.querySelector('.include').append(' · Possible heading');
+        else if (!box.checked)
           row.querySelector('.include').append(' · Possible duplicate');
-        seen.add(key(gift));
+        if (!possibleHeading) seen.add(key(gift));
         for (const [name, value] of Object.entries(gift))
           row.elements.namedItem(name).value = value;
         rows.append(row);

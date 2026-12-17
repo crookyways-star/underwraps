@@ -150,13 +150,11 @@ test('three browsers register, add a photo, reserve, see a lock, release and del
     ['doc', doc()],
     ['txt', Buffer.from('Scarf https://example.com/scarf')],
   ]) {
-    await owner
-      .getByLabel('Choose a file')
-      .setInputFiles({
-        name: 'list.' + ext,
-        mimeType: 'application/octet-stream',
-        buffer,
-      });
+    await owner.getByLabel('Choose a file').setInputFiles({
+      name: 'list.' + ext,
+      mimeType: 'application/octet-stream',
+      buffer,
+    });
     await owner.getByText('Review gifts').click();
     await expect(owner.getByLabel('Item name')).toHaveValue('Scarf');
     if (ext !== 'doc')
@@ -165,6 +163,16 @@ test('three browsers register, add a photo, reserve, see a lock, release and del
       );
     await owner.getByRole('button', { name: 'Back' }).click();
   }
+  await owner.getByLabel('Paste your list').fill('Draft\nBook\nSocks');
+  await owner.getByText('Review gifts').click();
+  const heading = owner.getByRole('checkbox', { name: /Possible heading/ });
+  await expect(heading).not.toBeChecked();
+  await expect(owner.getByLabel('Item name').first()).toHaveValue('Draft');
+  await heading.check();
+  await expect(
+    owner.getByRole('button', { name: 'Add 3 gifts' }),
+  ).toBeEnabled();
+  await owner.getByRole('button', { name: 'Back' }).click();
   await owner.getByLabel('Paste your list').fill('Socks - blue\nCalendar\nPen');
   await owner.getByText('Review gifts').click();
   await owner.getByLabel('Include gift').last().uncheck();

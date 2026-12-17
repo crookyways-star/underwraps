@@ -34,19 +34,13 @@ export function parseList(text) {
       .replace(bullet, '')
       .trim()
       .replace(/^\[[ xX]\]\s*/, '');
-    if (
+    // Preserve title-like text for review, even when it looks like a heading.
+    const possibleHeading =
       !previous &&
-      /^(?:draft|(?:.{1,40}\s+)?(?:x-?mas|christmas|birthday)\s+(?:wish\s*)?list)\s*:?$/i.test(
+      !isBullet &&
+      /^(?:draft|(?:my\s+)?(?:wish\s*list|gift ideas|gifts)|(?:.{1,40}\s+)?(?:x-?mas|christmas|birthday)\s+(?:wish\s*list|list|gifts|gift ideas))\s*:?$/i.test(
         line,
-      )
-    )
-      continue;
-    if (
-      /^(?:(?:my|christmas|birthday)\s+)*(?:wish\s*list|gift ideas|gifts)\s*:?$/i.test(
-        line,
-      )
-    )
-      continue;
+      );
     line = line.replace(/\[([^\]]+)\]\((https?:\/\/[^\s]+?)\)/gi, '$1 $2');
     const urls = [];
     line = line
@@ -109,6 +103,7 @@ export function parseList(text) {
       continue;
     if (!name && !product_url) continue;
     gifts.push({
+      ...(possibleHeading ? { possibleHeading: true } : {}),
       item_name: name || new URL(product_url).hostname.replace(/^www\./, ''),
       product_url,
       notes: [...details, ...urls].join('\n'),
@@ -118,6 +113,12 @@ export function parseList(text) {
         'Review up to 100 items at a time. Each wishlist holds 50 gifts.',
       );
   }
+  const first = gifts[0];
+  if (
+    first?.possibleHeading &&
+    (gifts.length === 1 || first.product_url || first.notes)
+  )
+    delete first.possibleHeading;
   return gifts;
 }
 

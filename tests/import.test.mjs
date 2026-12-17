@@ -9,6 +9,12 @@ test('gifts with links, labeled notes, plain items and markdown links', () => {
     ),
     [
       {
+        item_name: 'Christmas wishlist',
+        product_url: '',
+        notes: '',
+        possibleHeading: true,
+      },
+      {
         item_name: 'Boots',
         product_url: 'https://example.com/boots',
         notes: 'black\nSize: 9',
@@ -59,6 +65,7 @@ test('PDF groups wrapped titles, ignores empty linked space and keeps size notes
     ],
   );
   assert.deepEqual(parseList(lines.join('\n')), [
+    { item_name: 'Draft', product_url: '', notes: '', possibleHeading: true },
     {
       item_name: 'Soft Bamboo Toothbrush',
       product_url: 'https://example.com/brush',
@@ -110,5 +117,23 @@ test('link-only first row and long names remain editable', () => {
   assert.equal(
     gifts[1].item_name + ' ' + gifts[1].notes,
     'Long title '.repeat(14).trim(),
+  );
+});
+test('first gifts survive all-linked, all-plain and mixed lists', () => {
+  for (const list of [
+    'Book\nScarf',
+    'Book https://example.com/book\nScarf https://example.com/scarf',
+    'Book\nScarf https://example.com/scarf',
+    'Draft\nhttps://example.com/book\nScarf',
+    '1. Draft\n2. Socks',
+    'Draft',
+  ]) {
+    const first = parseList(list)[0];
+    assert.match(first.item_name, /^(Book|Draft)$/);
+    assert.equal(first.possibleHeading, undefined);
+  }
+  assert.deepEqual(
+    parseList('Scarf\nGifts').map((item) => item.item_name),
+    ['Scarf', 'Gifts'],
   );
 });
