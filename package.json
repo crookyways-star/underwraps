@@ -11,11 +11,17 @@
     "dev": "node --env-file-if-exists=.env.local scripts/dev.mjs",
     "test": "node --test tests/*.test.mjs",
     "admin": "node --env-file-if-exists=.env.local scripts/admin.mjs",
-    "test:browser": "node --test tests/browser.mjs"
+    "test:browser": "node --test tests/browser.mjs",
+    "build": "node scripts/build.mjs",
+    "predev": "npm run build",
+    "pretest:browser": "npm run build"
   },
   "dependencies": {
+    "cfb": "1.2.2",
+    "fflate": "0.8.4",
     "htmlparser2": "12.0.0",
     "ipaddr.js": "2.5.0",
+    "pdfjs-dist": "6.5.438",
     "sharp": "0.35.6"
   },
   "devDependencies": {

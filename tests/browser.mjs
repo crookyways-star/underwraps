@@ -1,3 +1,4 @@
+import { pdf, doc, docx } from './import-fixtures.mjs';
 // This suite uses an isolated PostgreSQL database and the production HTTP handler.
 import { chromium, expect } from '@playwright/test';
 import { PGlite } from '@electric-sql/pglite';
@@ -33,10 +34,13 @@ test('three browsers register, add a photo, reserve, see a lock, release and del
   };
   const server = developmentServer(createHandler({ rpc, secret: () => key }));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => {
-    server.close(resolve);
-    server.closeAllConnections();
-  }));
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      }),
+  );
   const origin = 'http://localhost:' + server.address().port;
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH || undefined,
@@ -122,6 +126,14 @@ test('three browsers register, add a photo, reserve, see a lock, release and del
   await expect(owner.getByRole('heading', { name: 'Welcome.' })).toBeVisible();
   await owner.getByLabel('Four-digit access code').fill(code);
   await owner.getByRole('button', { name: 'Continue' }).click();
+  await expect(owner.getByText('Winter scarf')).toBeVisible();
+  let requests = 0;
+  owner.on('request', () => requests++);
+  const original = await owner.locator('[data-item]').elementHandle();
+  await owner.getByRole('button', { name: 'Select gifts to delete' }).click();
+  await owner.getByRole('button', { name: 'Cancel' }).click();
+  expect(await original.evaluate((element) => element.isConnected)).toBe(true);
+  expect(requests).toBe(0);
   await owner.getByRole('button', { name: 'Select gifts to delete' }).click();
   await owner.getByRole('checkbox', { name: 'Select Winter scarf' }).check();
   await owner.getByRole('button', { name: 'Delete', exact: true }).click();
@@ -129,4 +141,36 @@ test('three browsers register, add a photo, reserve, see a lock, release and del
     .getByRole('button', { name: 'Delete gifts', exact: true })
     .click();
   await expect(owner.getByText('Your wishlist is ready')).toBeVisible();
+  await owner.getByRole('button', { name: 'Add gift' }).click();
+  await owner.getByText('Import list').click();
+  owner.on('pageerror', (err) => console.error(err.message));
+  for (const [ext, buffer] of [
+    ['pdf', pdf()],
+    ['docx', docx],
+    ['doc', doc()],
+    ['txt', Buffer.from('Scarf https://example.com/scarf')],
+  ]) {
+    await owner
+      .getByLabel('Choose a file')
+      .setInputFiles({
+        name: 'list.' + ext,
+        mimeType: 'application/octet-stream',
+        buffer,
+      });
+    await owner.getByText('Review gifts').click();
+    await expect(owner.getByLabel('Item name')).toHaveValue('Scarf');
+    if (ext !== 'doc')
+      await expect(owner.getByLabel('Product link')).toHaveValue(
+        'https://example.com/scarf',
+      );
+    await owner.getByRole('button', { name: 'Back' }).click();
+  }
+  await owner.getByLabel('Paste your list').fill('Socks - blue\nCalendar\nPen');
+  await owner.getByText('Review gifts').click();
+  await owner.getByLabel('Include gift').last().uncheck();
+  await owner.getByLabel('Item name').first().fill('Wool socks');
+  await owner.getByRole('button', { name: 'Add 2 gifts' }).click();
+  await expect(owner.getByText('2 items')).toBeVisible();
+  await owner.getByText('Wool socks').click();
+  await expect(owner.getByText('blue')).toBeVisible();
 });

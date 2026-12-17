@@ -289,6 +289,11 @@ async function render() {
   main.innerHTML =
     '<p class="hint">Opening ' + (lists ? 'lists' : 'wishlist') + '…</p>';
   try {
+    if (section === 'import') {
+      const { showImport } = await import('./import.js');
+      if (current()) showImport({ main, request, go, toast, back });
+      return;
+    }
     if (section === 'add') {
       addGift();
       return;
@@ -377,15 +382,15 @@ async function render() {
           esc(result.profile.display_name) +
           '’s wishlist</h1><p class="intro">Tap a gift for details or use the checkbox to reserve it.</p>'
         : '<h1 class="tabtitle">Wishlist</h1>';
-      const controls = selecting
-        ? '<button id="cancel" class="textbtn">Cancel</button><button id="delete" class="textbtn danger" disabled>Delete</button>'
-        : '<button id="add" class="iconbtn" aria-label="Add gift">' +
-          icon('plus') +
-          '</button><button id="more" class="iconbtn" aria-label="Select gifts to delete" ' +
-          (!items.length ? 'disabled' : '') +
-          '>' +
-          icon('more') +
-          '</button>';
+      const controls =
+        '<button id="cancel" class="textbtn" hidden>Cancel</button><button id="delete" class="textbtn danger" hidden disabled>Delete</button>' +
+        '<button id="add" class="iconbtn" aria-label="Add gift">' +
+        icon('plus') +
+        '</button><button id="more" class="iconbtn" aria-label="Select gifts to delete" ' +
+        (!items.length ? 'disabled' : '') +
+        '>' +
+        icon('more') +
+        '</button>';
       const toolbar = lists
         ? ''
         : '<div class="toolbar"><span id="count">' +
@@ -441,13 +446,11 @@ async function render() {
                         ? icon('lock')
                         : '') +
                     '</button>'
-                  : selecting
-                    ? '<input type="checkbox" aria-label="Select ' +
-                      esc(item.item_name) +
-                      '" data-select="' +
-                      esc(item.id) +
-                      '">'
-                    : '';
+                  : '<input hidden type="checkbox" aria-label="Select ' +
+                    esc(item.item_name) +
+                    '" data-select="' +
+                    esc(item.id) +
+                    '">';
                 return (
                   '<div class="row"><button class="rowbtn" data-item="' +
                   esc(item.id) +
@@ -488,19 +491,22 @@ async function render() {
             )),
       );
       if ($('#add')) $('#add').onclick = () => go('add');
-      if ($('#more'))
-        $('#more').onclick = () => {
-          selecting = true;
+      if (!lists) {
+        const itemCount = $('#count').textContent;
+        function selectionMode(active) {
+          selecting = active;
           selected.clear();
-          render();
-        };
-      if ($('#cancel'))
-        $('#cancel').onclick = () => {
-          selecting = false;
-          selected.clear();
-          render();
-        };
-      if ($('#delete')) {
+          $('#add').hidden = $('#more').hidden = active;
+          $('#cancel').hidden = $('#delete').hidden = !active;
+          main.querySelectorAll('[data-select]').forEach((box) => {
+            box.hidden = !active;
+            box.checked = false;
+          });
+          if (active) updateDeletion();
+          else $('#count').textContent = itemCount;
+        }
+        $('#more').onclick = () => selectionMode(true);
+        $('#cancel').onclick = () => selectionMode(false);
         main.querySelectorAll('[data-select]').forEach((c) => {
           c.checked = selected.has(c.dataset.select);
           c.onchange = () => {
@@ -509,7 +515,7 @@ async function render() {
             updateDeletion();
           };
         });
-        updateDeletion();
+        selectionMode(false);
         $('#delete').onclick = () => {
           modal(
             'Delete selected gifts?',
@@ -571,7 +577,7 @@ async function reserve(item, b) {
 function addGift() {
   main.innerHTML =
     back('wishlist', 'Back') +
-    '<h1>Add a gift</h1><form class="giftform"><label class="formfield">Item name<input name="item_name" placeholder="What are you wishing for?" maxlength="120" required></label><label class="formfield">Product link (optional)<input type="url" name="product_url" placeholder="https://amazon.com/..." maxlength="2048"></label><div class="previewline" aria-live="polite">Product links are checked for a preview image.</div><label class="formfield">Upload an image (optional)<input name="file" type="file" accept="image/jpeg,image/png,image/webp"></label><label class="formfield">Price (optional)<input name="price" type="number" step="0.01" min="0" max="9999999.99" inputmode="decimal" placeholder="$0.00"></label><label class="formfield">Notes (optional)<textarea name="notes" placeholder="Size, color, model..." maxlength="2000"></textarea></label><p class="error" role="alert"></p><div class="form-actions"><button class="primary">Add to wishlist</button></div></form>';
+    '<div class="section-heading"><h1>Add a gift</h1><a href="#import">Import list</a></div><form class="giftform"><label class="formfield">Item name<input name="item_name" placeholder="What are you wishing for?" maxlength="120" required></label><label class="formfield">Product link (optional)<input type="url" name="product_url" placeholder="https://amazon.com/..." maxlength="2048"></label><div class="previewline" aria-live="polite">Product links are checked for a preview image.</div><label class="formfield">Upload an image (optional)<input name="file" type="file" accept="image/jpeg,image/png,image/webp"></label><label class="formfield">Price (optional)<input name="price" type="number" step="0.01" min="0" max="9999999.99" inputmode="decimal" placeholder="$0.00"></label><label class="formfield">Notes (optional)<textarea name="notes" placeholder="Size, color, model..." maxlength="2000"></textarea></label><p class="error" role="alert"></p><div class="form-actions"><button class="primary">Add to wishlist</button></div></form>';
   $('[data-back]', main).onclick = () => go('wishlist');
   const form = $('form', main),
     url = form.elements.product_url,
