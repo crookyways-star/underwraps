@@ -138,6 +138,36 @@ test('three browsers register, add a photo, reserve, see a lock, release and del
   await buyer.getByRole('button', { name: 'Back' }).click();
   await expect(quick).toBeEnabled();
   expect(actions).toEqual(['reserve', 'release']);
+  await buyer.getByRole('button', { name: 'Back' }).click();
+  await expect(buyer.getByRole('button', { name: /Jamie/ })).toBeVisible();
+  await buyer.getByRole('link', { name: 'Wishlist', exact: true }).click();
+  await expect(buyer.getByText('Your wishlist is ready')).toBeVisible();
+  await openList(buyer);
+  await expect(quick).toBeEnabled();
+  expect(actions).toEqual(['reserve', 'release']);
+  // Simulate an older list. It must be usable even while the refresh is blocked.
+  await buyer.clock.install();
+  await buyer.clock.fastForward(16000);
+  await buyer.getByRole('button', { name: 'Back' }).click();
+  await expect(buyer.getByRole('button', { name: /Jamie/ })).toBeVisible();
+  let releaseRead;
+  const blocked = new Promise((resolve) => {
+    releaseRead = resolve;
+  });
+  await buyer.route('**/api/exchange', async (route) => {
+    if (route.request().postDataJSON()?.action === 'list') await blocked;
+    await route.continue();
+  });
+  const pending = buyer.waitForRequest(
+    (r) =>
+      r.url().endsWith('/api/exchange') && r.postDataJSON()?.action === 'list',
+  );
+  await buyer.getByRole('button', { name: /Jamie/ }).click();
+  const delayedRequest = await pending;
+  await expect(quick).toBeEnabled();
+  releaseRead();
+  await delayedRequest.response();
+  await buyer.unroute('**/api/exchange');
   await buyer.route('**/api/exchange', (route) =>
     route.request().postDataJSON()?.action === 'reserve'
       ? route.abort()

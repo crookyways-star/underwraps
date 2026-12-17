@@ -40,6 +40,65 @@ let profile,
 const selected = new Set();
 let toastTimer;
 let activeList;
+const screens = new Map();
+const freshnessMs = 15000;
+let visibleScreen;
+
+// Keep data in this signed-in page only. Share in-flight reads between tabs.
+function screenFor(key) {
+  if (!screens.has(key))
+    screens.set(key, { base: key, scroll: 0, updated: 0, revision: 0 });
+  return screens.get(key);
+}
+function loadScreen(screen) {
+  if (screen.loading) return screen.loading;
+  const revision = screen.revision;
+  const action =
+    screen.base === 'lists'
+      ? 'people'
+      : screen.base === 'wishlist'
+        ? 'own'
+        : 'list';
+  const args = action === 'list' ? { id: screen.base.slice(6) } : {};
+  screen.loading = request(action, args)
+    .then((result) => {
+      if (revision !== screen.revision || screens.get(screen.base) !== screen)
+        return false;
+      if (
+        screen.result &&
+        result.items?.some((item) => pendingReservations.has(item.id))
+      )
+        return false;
+      screen.updated = Date.now();
+      const old = screen.result;
+      if (old && JSON.stringify(old) === JSON.stringify(result)) return false;
+      screen.result = result;
+      return true;
+    })
+    .finally(() => {
+      screen.loading = null;
+    });
+  return screen.loading;
+}
+function refreshScreen(screen) {
+  if (
+    !screen?.result ||
+    Date.now() - screen.updated < freshnessMs ||
+    screen.loading
+  )
+    return;
+  loadScreen(screen)
+    .then((changed) => {
+      if (!changed || visibleScreen !== screen || selecting || dialog.open)
+        return;
+      const scroll = window.scrollY;
+      render();
+      window.scrollTo(0, scroll);
+    })
+    .catch((err) => {
+      if (profile && visibleScreen === screen) toast(err.message);
+    });
+}
 const pendingReservations = new Set();
 function toast(text) {
   $('#notice').textContent = text;
@@ -47,6 +106,7 @@ function toast(text) {
   toastTimer = setTimeout(() => ($('#notice').textContent = ''), 3800);
 }
 async function request(action, fields = {}) {
+  const session = csrf;
   const opts = action
     ? {
         method: 'POST',
@@ -69,15 +129,28 @@ async function request(action, fields = {}) {
     throw new Error('Connection interrupted. Please try again.');
   }
   if (!response.ok) {
-    if (response.status === 401 && profile && action !== 'login') signedOut();
+    if (
+      response.status === 401 &&
+      profile &&
+      session === csrf &&
+      action !== 'login'
+    )
+      signedOut();
     const error = new Error(data.error || 'Please try again.');
     error.status = response.status;
     throw error;
+  }
+  if (session === csrf && (action === 'add' || action === 'delete')) {
+    screens.delete('wishlist');
+    if (activeList?.base === 'wishlist') activeList = null;
+    if (visibleScreen?.base === 'wishlist') visibleScreen = null;
   }
   return data;
 }
 function signedOut() {
   activeList = null;
+  screens.clear();
+  visibleScreen = null;
   pendingReservations.clear();
   profile = csrf = null;
   invite = '';
@@ -175,6 +248,7 @@ function login(register = false) {
       profile = result.profile;
       csrf = result.csrf;
       history.replaceState(null, '', '#wishlist');
+      loadScreen(screenFor('lists')).catch(() => {});
       await render();
     } catch (err) {
       error.textContent = err.message;
@@ -288,17 +362,25 @@ async function render() {
     [section, owner, id] = hashParts(),
     lists = section === 'lists';
   const current = () => stamp === viewVersion && profile;
-  const base = lists ? 'lists/' + owner : 'wishlist';
+  const base = lists ? (owner ? 'lists/' + owner : 'lists') : 'wishlist';
   const itemId = lists ? id : owner;
-  const isWishlist = (lists && owner) || section === 'wishlist';
-  if (!isWishlist || activeList?.base !== base) activeList = null;
+  if (!['', 'wishlist', 'lists', 'add', 'import'].includes(section)) {
+    go('wishlist');
+    return;
+  }
+  const previousScreen = visibleScreen;
+  visibleScreen =
+    section === 'add' || section === 'import' ? null : screenFor(base);
+  activeList = base === 'lists' ? null : visibleScreen;
+  const screen = visibleScreen;
+  const switched = screen !== previousScreen;
 
   setupNav(lists);
   main.className = 'page';
   main.setAttribute('aria-busy', 'true');
-  if (!activeList)
-    main.innerHTML =
-      '<p class="hint">Opening ' + (lists ? 'lists' : 'wishlist') + '…</p>';
+  const peopleHeader = () =>
+    head('Wishlists', 'Christmas 2026', 'Make someone’s Christmas.') +
+    '<h2 class="tabtitle">Lists</h2>';
   try {
     if (section === 'import') {
       const { showImport } = await import('./import.js');
@@ -309,12 +391,33 @@ async function render() {
       addGift();
       return;
     }
-    if (lists && !owner) {
-      const { people } = await request('people');
-      if (!current()) return;
+    if (!screen.result) {
+      const person = screens
+        .get('lists')
+        ?.result?.people.find((p) => p.id === owner);
       main.innerHTML =
-        head('Wishlists', 'Christmas 2026', 'Make someone’s Christmas.') +
-        '<h2 class="tabtitle">Lists</h2>' +
+        (lists
+          ? owner
+            ? back('lists', 'Back') +
+              '<h1>' +
+              esc(person ? person.display_name + '’s wishlist' : 'Wishlist') +
+              '</h1>'
+            : peopleHeader()
+          : '<h1 class="tabtitle">Wishlist</h1>') +
+        '<div class="waiting" role="status" aria-label="Loading gifts"></div>';
+      const backButton = $('[data-back]', main);
+      if (backButton) backButton.onclick = () => go('lists');
+      await loadScreen(screen);
+      if (!current()) return;
+      if (!screen.result) {
+        render();
+        return;
+      }
+    } else if (switched) refreshScreen(screen);
+    if (lists && !owner) {
+      const { people } = screen.result;
+      main.innerHTML =
+        peopleHeader() +
         (people.length
           ? '<div class="rows">' +
             people
@@ -339,14 +442,8 @@ async function render() {
       main
         .querySelectorAll('[data-owner]')
         .forEach((b) => (b.onclick = () => go('lists/' + b.dataset.owner)));
+      if (switched) window.scrollTo(0, screen.scroll);
       return;
-    }
-    if (!activeList) {
-      const result = lists
-        ? await request('list', { id: owner })
-        : await request('own');
-      if (!current()) return;
-      activeList = { base, result, scroll: 0 };
     }
     const { result } = activeList;
     const { items } = result;
@@ -467,7 +564,7 @@ async function render() {
           button,
         ),
       );
-      if (returning) window.scrollTo(0, activeList.scroll);
+      if (returning || switched) window.scrollTo(0, activeList.scroll);
       if ($('#add')) $('#add').onclick = () => go('add');
       if (!lists) {
         const itemCount = $('#count').textContent;
@@ -574,9 +671,14 @@ function showReservation(item, button) {
       reservationLabels[item.status];
 }
 function updateReservation(id, status) {
-  const item = activeList?.result.items.find((row) => row.id === id);
+  const screen = [...screens.values()].find((entry) =>
+    entry.result?.items?.some((row) => row.id === id && row.status),
+  );
+  const item = screen?.result.items.find((row) => row.id === id);
   if (!item?.status) return;
+  screen.revision++;
   item.status = status;
+  if (screen !== activeList) return;
   const button = main.querySelector('[data-reserve="' + id + '"]');
   if (button) showReservation(item, button);
 }
@@ -596,7 +698,7 @@ async function reserve(item) {
     if (session !== csrf) return;
     status = err.status === 409 ? 'locked' : before;
     toast(err.message);
-    if (err.status !== 409 && activeList?.result.items.includes(item)) {
+    if (err.status !== 409 && activeList?.result?.items.includes(item)) {
       // A disconnected response may have been committed. Reconcile just this gift.
       const list = activeList;
       try {
@@ -736,10 +838,14 @@ window.addEventListener('hashchange', () => {
   selected.clear();
   if (dialog.open) dialog.close();
   if (!activeList || location.hash !== '#' + activeList.base) {
-    if (activeList && !activeList.detail) activeList.scroll = window.scrollY;
+    if (visibleScreen && !visibleScreen.detail)
+      visibleScreen.scroll = window.scrollY;
     window.scrollTo(0, 0);
   }
   render();
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && profile) refreshScreen(visibleScreen);
 });
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) location.reload();

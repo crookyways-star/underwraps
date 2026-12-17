@@ -701,3 +701,21 @@ dialog p {
 #review .error {
   scroll-margin-bottom: 120px;
 }
+.waiting {
+  height: 3px;
+  margin: 24px 0;
+  background: linear-gradient(90deg, transparent, var(--red), transparent);
+  opacity: 0;
+  animation: loading 1s ease-in-out 0.25s infinite alternate;
+}
+@keyframes loading {
+  to {
+    opacity: 0.8;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .waiting {
+    animation: none;
+    opacity: 0.6;
+  }
+}
