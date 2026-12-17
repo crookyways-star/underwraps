@@ -110,18 +110,43 @@ test('three browsers register, add a photo, reserve, see a lock, release and del
   }
   await inspect(owner, 'wishlist');
   await openList(buyer);
-  await buyer.getByRole('checkbox', { name: 'Reserve Winter scarf' }).click();
+  await openList(guest);
+  const quick = buyer.getByRole('checkbox', { name: 'Reserve Winter scarf' });
+  const stale = guest.getByRole('checkbox', { name: 'Reserve Winter scarf' });
+  await expect(stale).toBeEnabled();
+  await expect(quick).toBeEnabled();
+  const row = await buyer.locator('[data-item]').elementHandle();
+  const actions = [];
+  buyer.on('request', (r) => {
+    if (r.url().endsWith('/api/exchange'))
+      actions.push(r.postDataJSON()?.action);
+  });
+  await quick.click();
   await expect(
     buyer.getByRole('checkbox', { name: 'Release Winter scarf' }),
-  ).toBeVisible();
+  ).toBeEnabled();
+  expect(await row.evaluate((el) => el.isConnected)).toBe(true);
+  expect(actions).toEqual(['reserve']);
   await inspect(buyer, 'other-wishlist');
-  await openList(guest);
+  await stale.click();
   await expect(
     guest.getByRole('checkbox', { name: 'Reserved Winter scarf' }),
   ).toBeDisabled();
   await buyer.getByRole('button', { name: /Winter scarf/ }).click();
   await buyer.getByRole('button', { name: 'Release reservation' }).click();
   await expect(buyer.getByRole('button', { name: 'Reserve' })).toBeEnabled();
+  await buyer.getByRole('button', { name: 'Back' }).click();
+  await expect(quick).toBeEnabled();
+  expect(actions).toEqual(['reserve', 'release']);
+  await buyer.route('**/api/exchange', (route) =>
+    route.request().postDataJSON()?.action === 'reserve'
+      ? route.abort()
+      : route.continue(),
+  );
+  await quick.click();
+  await expect(quick).toBeEnabled();
+  await expect(quick).not.toBeChecked();
+  await buyer.unroute('**/api/exchange');
   await owner.reload();
   await expect(owner.getByRole('heading', { name: 'Welcome.' })).toBeVisible();
   await owner.getByLabel('Four-digit access code').fill(code);

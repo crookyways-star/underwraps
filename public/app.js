@@ -39,6 +39,8 @@ let profile,
   selecting = false;
 const selected = new Set();
 let toastTimer;
+let activeList;
+const pendingReservations = new Set();
 function toast(text) {
   $('#notice').textContent = text;
   clearTimeout(toastTimer);
@@ -68,11 +70,15 @@ async function request(action, fields = {}) {
   }
   if (!response.ok) {
     if (response.status === 401 && profile && action !== 'login') signedOut();
-    throw new Error(data.error || 'Please try again.');
+    const error = new Error(data.error || 'Please try again.');
+    error.status = response.status;
+    throw error;
   }
   return data;
 }
 function signedOut() {
+  activeList = null;
+  pendingReservations.clear();
   profile = csrf = null;
   invite = '';
   viewVersion++;
@@ -282,12 +288,17 @@ async function render() {
     [section, owner, id] = hashParts(),
     lists = section === 'lists';
   const current = () => stamp === viewVersion && profile;
+  const base = lists ? 'lists/' + owner : 'wishlist';
+  const itemId = lists ? id : owner;
+  const isWishlist = (lists && owner) || section === 'wishlist';
+  if (!isWishlist || activeList?.base !== base) activeList = null;
+
   setupNav(lists);
   main.className = 'page';
   main.setAttribute('aria-busy', 'true');
-  // Remove the previous list while its successor loads.
-  main.innerHTML =
-    '<p class="hint">Opening ' + (lists ? 'lists' : 'wishlist') + '…</p>';
+  if (!activeList)
+    main.innerHTML =
+      '<p class="hint">Opening ' + (lists ? 'lists' : 'wishlist') + '…</p>';
   try {
     if (section === 'import') {
       const { showImport } = await import('./import.js');
@@ -330,13 +341,17 @@ async function render() {
         .forEach((b) => (b.onclick = () => go('lists/' + b.dataset.owner)));
       return;
     }
-    const result = lists
-      ? await request('list', { id: owner })
-      : await request('own');
-    if (!current()) return;
-    const items = result.items,
-      base = lists ? 'lists/' + owner : 'wishlist',
-      itemId = lists ? id : owner;
+    if (!activeList) {
+      const result = lists
+        ? await request('list', { id: owner })
+        : await request('own');
+      if (!current()) return;
+      activeList = { base, result, scroll: 0 };
+    }
+    const { result } = activeList;
+    const { items } = result;
+    const returning = activeList.detail && !itemId;
+    activeList.detail = itemId;
     if (itemId) {
       const item = items.find((i) => i.id === itemId);
       if (!item) {
@@ -362,19 +377,12 @@ async function render() {
             '</a>'
           : '') +
         (lists
-          ? '<button class="primary reserve" ' +
-            (item.status === 'locked' ? 'disabled' : '') +
-            '>' +
-            icon(item.status === 'locked' ? 'lock' : 'gift') +
-            (item.status === 'locked'
-              ? 'Reserved'
-              : item.status === 'mine'
-                ? 'Release reservation'
-                : 'Reserve') +
-            '</button>'
+          ? '<button class="primary reserve" data-reserve="' +
+            esc(item.id) +
+            '"></button>'
           : '') +
         '</section>';
-      if (lists) $('.reserve').onclick = (e) => reserve(item, e.currentTarget);
+      if (lists) bindReservation(item, $('.reserve'));
     } else {
       const title = lists
         ? back('lists', 'Back') +
@@ -412,40 +420,11 @@ async function render() {
                   ? new URL(url).hostname.replace(/^www\./, '')
                   : '';
                 const subtitle =
-                  retailer ||
-                  (lists
-                    ? {
-                        available: 'Available',
-                        mine: 'Reserved by you',
-                        locked: 'Already reserved',
-                      }[item.status]
-                    : '');
-                const actionLabel =
-                  (item.status === 'locked'
-                    ? 'Reserved'
-                    : item.status === 'mine'
-                      ? 'Release'
-                      : 'Reserve') +
-                  ' ' +
-                  item.item_name;
+                  retailer || (lists ? reservationLabels[item.status] : '');
                 const check = lists
-                  ? '<button role="checkbox" aria-checked="' +
-                    (item.status !== 'available') +
-                    '" class="check ' +
-                    esc(item.status) +
-                    '" data-reserve="' +
+                  ? '<button role="checkbox" class="check" data-reserve="' +
                     esc(item.id) +
-                    '" aria-label="' +
-                    esc(actionLabel) +
-                    '" ' +
-                    (item.status === 'locked' ? 'disabled' : '') +
-                    '>' +
-                    (item.status === 'mine'
-                      ? icon('check')
-                      : item.status === 'locked'
-                        ? icon('lock')
-                        : '') +
-                    '</button>'
+                    '"></button>'
                   : '<input hidden type="checkbox" aria-label="Select ' +
                     esc(item.item_name) +
                     '" data-select="' +
@@ -482,14 +461,13 @@ async function render() {
             } else go(base + '/' + b.dataset.item);
           }),
       );
-      main.querySelectorAll('[data-reserve]').forEach(
-        (b) =>
-          (b.onclick = () =>
-            reserve(
-              items.find((i) => i.id === b.dataset.reserve),
-              b,
-            )),
+      main.querySelectorAll('[data-reserve]').forEach((button) =>
+        bindReservation(
+          items.find((item) => item.id === button.dataset.reserve),
+          button,
+        ),
       );
+      if (returning) window.scrollTo(0, activeList.scroll);
       if ($('#add')) $('#add').onclick = () => go('add');
       if (!lists) {
         const itemCount = $('#count').textContent;
@@ -530,6 +508,7 @@ async function render() {
             e.target.disabled = true;
             try {
               await request('delete', { ids: [...selected] });
+              activeList = null;
               selecting = false;
               selected.clear();
               dialog.close();
@@ -562,17 +541,83 @@ function updateDeletion() {
   b.disabled = !selected.size;
   $('#count').textContent = selected.size + ' selected';
 }
-async function reserve(item, b) {
-  b.disabled = true;
-  try {
-    await request(item.status === 'mine' ? 'release' : 'reserve', {
-      id: item.id,
-    });
-    toast(item.status === 'mine' ? 'Reservation released.' : 'Gift reserved.');
-  } catch (err) {
-    toast(err.message);
+const reservationLabels = {
+  available: 'Available',
+  mine: 'Reserved by you',
+  locked: 'Already reserved',
+};
+function bindReservation(item, button) {
+  button.onclick = () => reserve(item);
+  showReservation(item, button);
+}
+function showReservation(item, button) {
+  const locked = item.status === 'locked',
+    mine = item.status === 'mine';
+  const pending = pendingReservations.has(item.id);
+  button.disabled = locked || pending;
+  button.setAttribute('aria-busy', String(pending));
+  if (button.classList.contains('reserve')) {
+    button.innerHTML =
+      icon(locked ? 'lock' : 'gift') +
+      (locked ? 'Reserved' : mine ? 'Release reservation' : 'Reserve');
+    return;
   }
-  await render();
+  button.className = 'check ' + item.status;
+  button.setAttribute('aria-checked', String(locked || mine));
+  button.setAttribute(
+    'aria-label',
+    (locked ? 'Reserved' : mine ? 'Release' : 'Reserve') + ' ' + item.item_name,
+  );
+  button.innerHTML = locked ? icon('lock') : mine ? icon('check') : '';
+  if (!safeUrl(item.product_url))
+    $('small', button.closest('.row')).textContent =
+      reservationLabels[item.status];
+}
+function updateReservation(id, status) {
+  const item = activeList?.result.items.find((row) => row.id === id);
+  if (!item?.status) return;
+  item.status = status;
+  const button = main.querySelector('[data-reserve="' + id + '"]');
+  if (button) showReservation(item, button);
+}
+async function reserve(item) {
+  if (pendingReservations.has(item.id) || item.status === 'locked') return;
+  const session = csrf;
+  const before = item.status;
+  const release = before === 'mine';
+  let status = release ? 'available' : 'mine';
+  pendingReservations.add(item.id);
+  updateReservation(item.id, status);
+  try {
+    await request(release ? 'release' : 'reserve', { id: item.id });
+    if (session === csrf)
+      toast(release ? 'Reservation released.' : 'Gift reserved.');
+  } catch (err) {
+    if (session !== csrf) return;
+    status = err.status === 409 ? 'locked' : before;
+    toast(err.message);
+    if (err.status !== 409 && activeList?.result.items.includes(item)) {
+      // A disconnected response may have been committed. Reconcile just this gift.
+      const list = activeList;
+      try {
+        const fresh = await request('list', { id: list.result.profile.id });
+        const actual = fresh.items.find((row) => row.id === item.id);
+        if (actual) status = actual.status;
+        else if (activeList === list) {
+          list.result.items = fresh.items;
+          if (list.detail === item.id) go(list.base);
+          else if (!list.detail) render();
+        }
+      } catch {
+        /* Keep the last confirmed state when offline. */
+      }
+    }
+  } finally {
+    if (session === csrf) {
+      pendingReservations.delete(item.id);
+      updateReservation(item.id, status);
+    }
+  }
 }
 function addGift() {
   main.innerHTML =
@@ -690,8 +735,11 @@ window.addEventListener('hashchange', () => {
   selecting = false;
   selected.clear();
   if (dialog.open) dialog.close();
+  if (!activeList || location.hash !== '#' + activeList.base) {
+    if (activeList && !activeList.detail) activeList.scroll = window.scrollY;
+    window.scrollTo(0, 0);
+  }
   render();
-  window.scrollTo(0, 0);
 });
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) location.reload();
